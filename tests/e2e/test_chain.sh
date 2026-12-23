@@ -8,6 +8,8 @@
 #   phase 4  OL->OB on a mains-outage capture; SIGSTOP-frozen driver must
 #            surface as a client error (N1); clean fast stop with exit 0 (N2)
 #   phase 5  a custom UPS_NAME is served through the whole chain
+#   phase 7  device-access model: private /dev (/dev/shm isolated),
+#            container-made node + actionable wrong-major error
 #   phase 6  the OTHER stale path: driver alive but replying "Data stale"
 #            (REPLAY_MAX_SECONDS inter-pass pause) must also surface
 # Run: bash tests/e2e/test_chain.sh   (needs docker)
@@ -24,10 +26,11 @@ CLI=ups-slave-$$
 SRV4=ups-stale-$$
 SRV5=ups-name-$$
 SRV6=ups-dstale-$$
+SRV7=ups-dev-$$
 CLI4=ups-slave4-$$
 
 cleanup() {
-    docker rm -f "$SRV" "$CLI" "$CLI4" "$SRV4" "$SRV5" "$SRV6" >/dev/null 2>&1 || true
+    docker rm -f "$SRV" "$CLI" "$CLI4" "$SRV4" "$SRV5" "$SRV6" "$SRV7" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -214,5 +217,39 @@ for _ in $(seq 1 90); do
 done
 [ -n "$outcome" ] || fail "phase 6: neither recovery nor fail-fast exit seen"
 pass "sustained staleness ends in $outcome"
+
+# ---------------- phase 7: device-access model (no host /dev mounted)
+FAKESYS=$(mktemp -d)
+mkdir -p "$FAKESYS/hidraw10/device"
+printf 'HID_ID=0003:2B89:FFFF\n' > "$FAKESYS/hidraw10/device/uevent"
+printf '246:10\n' > "$FAKESYS/hidraw10/dev"
+MARK="/dev/shm/ug-e2e-$$-secret"
+echo secret > "$MARK"
+docker run -d --name "$SRV7" --network "$NET" \
+    -e "$PWENV=$PW" -e UGREEN_HIDRAW_SYSFS=/fakesys \
+    -v "$FAKESYS:/fakesys:ro" "$IMAGE" >/dev/null
+# 7a: container must have its own /dev/shm without host files
+sleep 4
+docker exec "$SRV7" grep -q ' /dev/shm ' /proc/mounts \
+    || fail "F1: container has no private /dev/shm"
+grep -q "ug-e2e-$$-secret" <<<"$(docker exec "$SRV7" ls /dev/shm 2>/dev/null)" \
+    && fail "F1: host /dev/shm file visible in container"
+pass "private /dev/shm; host /dev files not visible"
+# 7b: node created from sysfs numbers; denied open names the exact rule
+seen_rule=0
+for _ in $(seq 1 15); do
+    if grep -q 'device_cgroup_rules' <<<"$(docker logs "$SRV7" 2>&1)"; then
+        seen_rule=1
+        break
+    fi
+    sleep 2
+done
+[ "$seen_rule" = 1 ] || fail "F2: no actionable rule message on denied open"
+grep -q 'c 246:\* rw' <<<"$(docker logs "$SRV7" 2>&1)" \
+    || fail "F2: message does not name the exact rule"
+grep -q '246, *10' <<<"$(docker exec "$SRV7" ls -l /dev/hidraw10 2>/dev/null)" \
+    || fail "container did not create its own node from sysfs numbers"
+pass "container-made node (246,10); denial logs exact rule c 246:* rw"
+rm -rf "$FAKESYS"; rm -f "$MARK"
 
 echo "ALL TESTS PASSED"

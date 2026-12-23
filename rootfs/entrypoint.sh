@@ -91,8 +91,10 @@ fi
 [ -n "$DUMMY_UPS" ] || fail "dummy-ups driver binary not found"
 
 # --------------------------------------------------------- ensure /dev/hidrawN
-# NOTE: the container needs the host /dev bind-mounted (see custom-app.yaml);
-# its own /dev is frozen at creation time and never sees a replugged UPS.
+# NOTE: the host /dev is NOT mounted. The driver discovers the UPS in
+# /sys/class/hidraw and mknods its own node in the container's private /dev
+# on every connect, so hot-plug works without exposing host /dev/shm,
+# /dev/pts or any host file.
 # The host kernel normally binds usbhid to the US3000 at enumeration, creating
 # /dev/hidrawN. If the node is missing (device bound to usbfs by something, or
 # replugged into a port whose module didn't autoload), bind it ourselves.
@@ -124,7 +126,11 @@ ensure_hidraw() {
             for iface in "$devedir"/*/; do
                 [ -f "$iface/bInterfaceClass" ] || continue
                 log "binding $(basename "$iface") to usbhid"
-                echo "$(basename "$iface")" > /sys/bus/usb/drivers/usbhid/bind 2>/dev/null || true
+                if ! echo "$(basename "$iface")" > /sys/bus/usb/drivers/usbhid/bind 2>&1; then
+                    # Usually AppArmor (docker-default denies sysfs writes)
+                    # or the directory is not mounted (optional config).
+                    log "WARN: usbhid bind write failed (AppArmor? add the optional /sys bind - see README)"
+                fi
             done
         done
         sleep 1

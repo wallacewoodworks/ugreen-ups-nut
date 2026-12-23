@@ -101,18 +101,34 @@ work but is unverified on hardware), so it cannot power-cycle the outlet.
 
 ### What the container may touch
 
-No privileged mode. `/dev` is bind-mounted only so a replugged UPS becomes
-visible (a container's own `/dev` is frozen at creation); actual device
-*access* is confined by a device-cgroup rule to the hidraw character class,
-so every other host device — disks, `/dev/mem`, ttys — answers `EPERM` even
-though the nodes are listed. The kernel-driver repair path gets a writable
-bind of just `/sys/bus/usb/drivers/usbhid`, not all of `/sys`, and `upsd`
-drops to the unprivileged `nut` user.
+No privileged mode, and **the host `/dev` is not mounted at all**. The
+driver finds the UPS by reading `/sys/class/hidraw` (read-only, visible to
+every container), creates its *own* `/dev/hidrawN` node from the sysfs
+`major:minor` (`CAP_MKNOD`, part of Docker's default capability set), and
+opens it — which only works if the app YAML's device-cgroup rule allows
+that device class. Nothing else is reachable: no host disks, no
+`/dev/mem`, no host terminals, and not even host `/dev/shm` files, because
+the container never sees the host `/dev` directory. Hot-plug works because
+the node is re-created at every connect.
 
 The hidraw major number is assigned dynamically by the kernel (239 on many
-hosts). Check `grep hidraw /proc/devices` on the TrueNAS console and keep
-`device_cgroup_rules` in the app YAML in sync; if they ever mismatch, the
-container logs print the host's real major.
+hosts, not guaranteed). Check `grep hidraw /proc/devices` on the TrueNAS
+console and keep `device_cgroup_rules` in the app YAML in sync; if they
+ever mismatch the driver logs the exact rule to set, e.g.
+`device_cgroup_rules to "c 246:* rw"`. The rule admits the whole hidraw
+class (any keyboard etc. on that class could be read); pinning a single
+minor is impractical because reconnection renumbers it.
+
+### Kernel driver repair (optional)
+
+If a replugged UPS never reappears (the kernel normally re-attaches
+`usbhid` by itself), the container can re-bind the driver when
+`/sys/bus/usb/drivers/usbhid` is bind-mounted in the app YAML. This is
+deliberately **not** the default: the mount gives `bind`/`unbind` control
+over every USB input device on the host, and Docker's default AppArmor
+profile denies the sysfs write anyway on many hosts (the container logs a
+warning when that happens; the mount also breaks container startup if the
+host lacks the directory).
 
 ### If the UPS stops reporting
 

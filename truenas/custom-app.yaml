@@ -4,26 +4,29 @@
 # enter on System → Services → UPS. No whitespace/#/quotes in the password.
 services:
   ugreen-ups-nut:
-    image: ghcr.io/wallacewoodworks/ugreen-ups-nut:v1.0.5
+    image: ghcr.io/wallacewoodworks/ugreen-ups-nut:v1.0.6
     container_name: ugreen-ups-nut
-    # NOT privileged. Access is limited to what the UPS actually needs:
-    # - /dev:/dev is bind-mounted for HOT-PLUG VISIBILITY only (a container's
-    #   own /dev is frozen at creation, so a replugged UPS would be invisible).
-    #   Visibility is not access: the device-cgroup rule below is what allows
-    #   opening a device. Everything else (/dev/sda, /dev/mem, ...) answers
-    #   EPERM even though the nodes are listed.
-    # - The usbhid driver-repair path only needs the usbhid sysfs directory
-    #   writable; it is bind-mounted directly instead of granting /sys-wide
-    #   write access.
-    # - The hidraw major is assigned dynamically by the kernel (239 here).
-    #   Verify on the TrueNAS console with:  grep hidraw /proc/devices
-    #   and change the rule below if your host says otherwise. If the rule
-    #   ever mismatches, the container logs print the host's actual major.
-    volumes:
-      - /dev:/dev
-      - /sys/bus/usb/drivers/usbhid:/sys/bus/usb/drivers/usbhid
+    # NOT privileged, and the host /dev is NOT mounted at all.
+    # The driver finds the UPS in /sys/class/hidraw (read-only, visible to
+    # every container), creates its own /dev/hidrawN node from the sysfs
+    # major:minor (CAP_MKNOD is in Docker's default set), and opens it -
+    # which only succeeds if the device-cgroup rule below allows it.
+    # Hot-plug works because the node is re-created at every connect.
+    #
+    # The hidraw major is assigned dynamically by the kernel (239 on many
+    # hosts, NOT guaranteed). Verify on the TrueNAS console:
+    #     grep hidraw /proc/devices
+    # and keep the rule in sync. If it ever mismatches, the container log
+    # prints the exact rule to set.
+    #
+    # Optional (only if a replugged UPS never reappears): also add
+    #     volumes:
+    #       - /sys/bus/usb/drivers/usbhid:/sys/bus/usb/drivers/usbhid
+    # to let the container re-bind the kernel driver. See README "Kernel
+    # driver repair (optional)" - this grants control over ALL usbhid
+    # devices and may be blocked by AppArmor, so it is off by default.
     device_cgroup_rules:
-      - "c 239:* rwm"
+      - "c 239:* rw"
     # PID 1 forwarding so `docker stop` is instant instead of a 10 s SIGKILL.
     init: true
     ports:

@@ -20,7 +20,9 @@ Deployment:
 
 Modifications (dated 2026-12-23, per GPL-3.0 section 5(a)): added
 --replay/--replay-accel/--replay-max-seconds (virtual UPS from capture
-CSVs) and SIMULATED model tagging under --replay. Everything else is
+CSVs), SIMULATED model tagging under --replay, and container device-node
+management (ensure_node creates this container's own /dev/hidrawN from
+sysfs numbers, so the host /dev never has to be mounted). Everything else is
 unchanged from upstream
 (https://github.com/meestaben/ugreen-ups-driver, commit 06d7e39).
 Note: the hidraw node is opened O_RDWR following upstream's field-tested
@@ -107,6 +109,7 @@ normal running; --capture records the first eight for analysis.
 
 import os
 import sys
+import stat
 import fcntl
 import socket
 import threading
@@ -219,9 +222,45 @@ def is_us3000(uevent):
     return False
 
 
+# sysfs hidraw class dir; overridable for tests only
+HIDRAW_SYSFS = os.environ.get("UGREEN_HIDRAW_SYSFS", "/sys/class/hidraw")
+
+
+def ensure_node(path):
+    """(Re)create this container's own /dev/hidrawN from sysfs numbers.
+
+    The container does not mount the host /dev: it reads the device's
+    major:minor from /sys/class/hidraw/<name>/dev and mknods its own node
+    (CAP_MKNOD is in Docker's default set; opening it is gated by the
+    device cgroup rule). Returns the hidraw major for diagnostics.
+    """
+    name = os.path.basename(path)
+    try:
+        with open(os.path.join(HIDRAW_SYSFS, name, "dev")) as f:
+            major, minor = (int(x) for x in f.read().split(":"))
+    except (FileNotFoundError, ValueError):
+        return None  # device vanished (or fake sysfs without a dev file)
+    want = os.makedev(major, minor)
+    try:
+        st = os.stat(path)
+        if stat.S_ISCHR(st.st_mode) and st.st_rdev == want:
+            return major
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    try:
+        os.mknod(path, 0o600 | stat.S_IFCHR, want)
+    except PermissionError as e:
+        logging.error("Cannot create %s (%s) - this Docker/runc blocks mknod "
+                      "in /dev; update Docker or mount a tmpfs over /dev.",
+                      path, e)
+        raise
+    return major
+
+
 def find_hidraw():
     """Find the hidraw node for VID:2b89 PID:ffff"""
-    base = "/sys/class/hidraw"
+    base = HIDRAW_SYSFS
     if not os.path.exists(base):
         return None
     for node in sorted(os.listdir(base)):
@@ -524,7 +563,14 @@ def connect_and_read(hidraw_path):
     path = hidraw_path or find_hidraw()
     if not path:
         raise OSError("UGREEN US3000 hidraw device not found")
-    fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    major = ensure_node(path)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    except PermissionError:
+        logging.error("Access to %s is denied by the device cgroup. Set "
+                      'device_cgroup_rules to "c %s:* rw" in the app YAML.',
+                      path, major if major is not None else "<major>")
+        raise
     logging.info(f"Opened {path}")
     try:
         read_device(fd)
