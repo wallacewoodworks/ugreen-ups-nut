@@ -156,8 +156,6 @@ only behaviourally-verified territory, set `LOW_BATTERY=40` or above.
 - After a battery-rundown shutdown the US3000 keeps its output off/dead —
   the NAS will not boot itself when mains returns; set the BIOS
   "AC power recovery" behaviour to your liking.
-- TrueNAS UPS *graphs* need a local `upsd` (MASTER mode) and stay empty in
-  SLAVE mode. Alerts/shutdown work fully.
 - The container exposes no NUT commands; it cannot turn the UPS off.
 
 ## Attribution & license
