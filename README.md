@@ -28,6 +28,12 @@ US3000 ─USB─ /dev/hidrawN ─► ugreen_ups_driver.py :3494 ─► dummy-ups
 
 ## Deploy on TrueNAS
 
+> **Private image:** while this repo (and its linked `ghcr.io` package) is
+> private, TrueNAS needs registry credentials to pull: **Apps → Certificates →
+> Registry Sync → Add** — URL `ghcr.io`, User `wallacewoodworks`, Token = a
+> fine-grained PAT with `read:packages` (set an expiry). Once the package is
+> made public this step can be removed.
+
 1. **Apps → Discover Apps → Install Custom App**, name it `ugreen-ups-nut`,
    switch to **YAML mode**, paste [`truenas/custom-app.yaml`](truenas/custom-app.yaml),
    set a real `UPSMON_PASSWORD`. Deploy.
