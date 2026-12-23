@@ -20,9 +20,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y shellcheck
           shellcheck -x -S warning rootfs/entrypoint.sh tests/e2e/test_chain.sh
       - name: unit tests
-        run: |
-          docker build -t ugreen-ups-nut:ci .
-          docker run --rm --entrypoint python3 -w /app ugreen-ups-nut:ci -m unittest discover -s tests
+        run: python3 -m unittest discover -s tests -v
+      - name: build image
+        run: docker build -t ugreen-ups-nut:ci .
       - name: end-to-end replay chain
         run: bash tests/e2e/test_chain.sh
 
