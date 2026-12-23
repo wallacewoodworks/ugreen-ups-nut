@@ -19,7 +19,7 @@ temperatures, OL/OB/LB status) over the NUT protocol on port 3493.
 
 ```
 US3000 ─USB─ /dev/hidrawN ─► ugreen_ups_driver.py :3494 ─► dummy-ups ─► upsd :3493
-                     (privileged container)                                ▲
+                     (unprivileged, hidraw-only)                            ▲
                                                             TrueNAS NUT SLAVE ┘
                                                             (upsmon → LOWBATT shutdown)
 ```
@@ -98,6 +98,21 @@ commands** — it only reads HID reports (it opens the hidraw node `O_RDWR`
 following upstream's field-tested choice; it never sends SET_REPORTs and
 `GET_FEATURE` is used only under `--capture`, so `O_RDONLY` would probably
 work but is unverified on hardware), so it cannot power-cycle the outlet.
+
+### What the container may touch
+
+No privileged mode. `/dev` is bind-mounted only so a replugged UPS becomes
+visible (a container's own `/dev` is frozen at creation); actual device
+*access* is confined by a device-cgroup rule to the hidraw character class,
+so every other host device — disks, `/dev/mem`, ttys — answers `EPERM` even
+though the nodes are listed. The kernel-driver repair path gets a writable
+bind of just `/sys/bus/usb/drivers/usbhid`, not all of `/sys`, and `upsd`
+drops to the unprivileged `nut` user.
+
+The hidraw major number is assigned dynamically by the kernel (239 on many
+hosts). Check `grep hidraw /proc/devices` on the TrueNAS console and keep
+`device_cgroup_rules` in the app YAML in sync; if they ever mismatch, the
+container logs print the host's real major.
 
 ### If the UPS stops reporting
 

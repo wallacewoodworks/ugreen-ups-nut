@@ -92,8 +92,7 @@ fi
 
 # --------------------------------------------------------- ensure /dev/hidrawN
 # NOTE: the container needs the host /dev bind-mounted (see custom-app.yaml);
-# a privileged container's own /dev is frozen at creation time and never sees
-# a replugged UPS.
+# its own /dev is frozen at creation time and never sees a replugged UPS.
 # The host kernel normally binds usbhid to the US3000 at enumeration, creating
 # /dev/hidrawN. If the node is missing (device bound to usbfs by something, or
 # replugged into a port whose module didn't autoload), bind it ourselves.
@@ -133,6 +132,9 @@ ensure_hidraw() {
     # Not fatal: the driver exits when the device is absent and the
     # supervisor below restarts it until the node appears.
     log "WARN: no hidraw node for 2b89:ffff yet; driver will keep retrying"
+    # If the node exists but cannot be opened, a stale device-cgroup rule is
+    # the usual suspect: print the host's real hidraw major for comparison.
+log "NOTE: host hidraw major is $(grep ' hidraw$' /proc/devices | awk '{print $1}'); device_cgroup_rules in the app YAML must allow it"
 }
 ensure_hidraw
 
