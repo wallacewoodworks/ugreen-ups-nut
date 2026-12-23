@@ -1,5 +1,12 @@
 # ugreen-ups-nut
 
+> [!WARNING]
+> **This project was built using an LLM.** Code, configuration, and docs were
+> authored by an AI coding agent (human-directed, GPL attribution below).
+> Read [Limitations](#limitations-inherited-from-the-upstream-driver), and
+> verify the shutdown path with a real outage test before trusting your
+> hardware to it.
+
 A Docker container that turns a **UGREEN NAS UPS US3000** into a standard
 **NUT (Network UPS Tools) server**, so TrueNAS SCALE (or any NUT client) can
 monitor and shut down on it — with **nothing installed on the NAS itself**.
