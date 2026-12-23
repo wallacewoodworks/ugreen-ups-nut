@@ -22,7 +22,7 @@ jobs:
       - name: unit tests
         run: |
           docker build -t ugreen-ups-nut:ci .
-          docker run --rm --entrypoint python3 ugreen-ups-nut:ci -m unittest discover -s /app/tests
+          docker run --rm --entrypoint python3 -w /app ugreen-ups-nut:ci -m unittest discover -s tests
       - name: end-to-end replay chain
         run: bash tests/e2e/test_chain.sh
 
