@@ -11,25 +11,26 @@ USB: VID 0x2b89 PID 0xffff
 Usage:
     python ugreen_ups_driver.py [--hidraw /dev/hidrawX] [--port 3494] [--debug]
 
-TrueNAS SCALE setup:
+Deployment:
     This daemon runs on a separate port (e.g. 3494) and NUT dummy-ups proxies
     it to the standard NUT port (3493). The usbhid kernel driver must be bound
     to the device to create a hidraw node before starting this daemon.
+    This project packages that arrangement as a Docker container; see the
+    project README and truenas/custom-app.yaml for the supported setup.
 
-    /etc/nut/ups.conf:
-        [ugreen]
-            driver = dummy-ups
-            port = ugreen@localhost:3494
-            desc = "UGREEN US3000"
-
-    /etc/nut/upsmon.conf:
-        MONITOR ugreen@localhost:3493 1 upsmon <password> MASTER
+Modifications (dated 2026-12-23, per GPL-3.0 section 5(c)): added
+--replay/--replay-accel/--replay-max-seconds (virtual UPS from capture CSVs),
+--low-battery override, and SIMULATED model tagging under --replay.
+Everything else is unchanged from upstream
+(https://github.com/meestaben/ugreen-ups-driver, commit 06d7e39).
+Note: the hidraw node is opened read-write because the HIDIOC*REPORT
+ioctls require it; the driver never sends SET_REPORTs or device commands.
 
 Stream report 0x71 byte map — V3.3 firmware
 ============================================
 From captures on one unit (a mains outage in March 2026; an hour on mains and
 a deliberate five-minute mains cut in December 2026) and the device's HID
-report descriptor. docs/technical-notes.md has the evidence for each line.
+report descriptor. The upstream repo's docs/technical-notes.md documents the evidence for each line.
 
 The report is 64 bytes including the ID and arrives once a second. Fields are
 big-endian and mean the same thing in every mode.
@@ -675,24 +676,30 @@ def run_server(host="0.0.0.0", port=3493):
             logging.error(f"Server error: {e}")
 
 
-def replay_stream(path, accel=1.0):
+def replay_stream(path, accel=1.0, max_seconds=0.0):
     """Virtual UPS (fork addition, for container testing only - no hardware).
 
-    Feeds stream reports from a capture file (the format written by
-    --capture: "UTC time,kind,hex" per line, as also found in the upstream
-    repo's tests/fixtures/) through the same decoder a real device uses.
-    Sleeps between reports according to their timestamps divided by accel,
-    then loops the whole file forever so the state never goes stale.
+    Feeds stream reports from one or more capture files (comma-separated;
+    the format written by --capture: "UTC time,kind,hex" per line, as also
+    found in the upstream repo's tests/fixtures/) through the same decoder a
+    real device uses. Sleeps between reports according to their timestamps
+    divided by accel, then loops forever so the state never goes stale.
+    max_seconds (>0) caps each loop pass, then holds before looping again.
     """
     import csv
-    with open(path, newline="") as f:
-        rows = [r for r in csv.reader(f) if len(r) >= 3 and r[1] == "stream"]
+    rows = []
+    for p in (x.strip() for x in path.split(",")):
+        if not p:
+            continue
+        with open(p, newline="") as f:
+            rows.extend(r for r in csv.reader(f) if len(r) >= 3 and r[1] == "stream")
     if not rows:
         raise OSError(f"no stream reports found in {path}")
     logging.info(f"Replaying {len(rows)} stream reports from {path} at {accel}x")
     debouncer = StatusDebouncer()
     while True:
         prev = None
+        elapsed = 0.0
         for row in rows:
             try:
                 data = bytes.fromhex(row[2])
@@ -709,7 +716,12 @@ def replay_stream(path, accel=1.0):
             if ts is not None and prev is not None:
                 delay = (ts - prev).total_seconds() / max(accel, 1e-6)
                 if delay > 0:
+                    if max_seconds and elapsed + delay > max_seconds:
+                        logging.info("Replay segment limit reached; holding state")
+                        time.sleep(60)
+                        break
                     time.sleep(delay)
+                    elapsed += delay
             prev = ts
         time.sleep(1.0)
 
@@ -734,6 +746,8 @@ def main():
                              "from FILE instead of reading a hidraw device")
     parser.add_argument("--replay-accel", type=float, default=1.0, metavar="X",
                         help="Replay speed multiplier for --replay (default: 1)")
+    parser.add_argument("--replay-max-seconds", type=float, default=0.0, metavar="SEC",
+                        help="Cap each --replay loop pass at SEC (then hold)")
     parser.add_argument("--debug", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()
@@ -744,6 +758,10 @@ def main():
     )
 
     state.vars["battery.charge.low"] = str(args.low_battery)
+    if args.replay:
+        # A virtual UPS must never masquerade as real UPS data.
+        state.vars["ups.model"] = "SIMULATED"
+        state.vars["device.model"] = "SIMULATED"
 
     if args.capture:
         global capture
@@ -774,7 +792,7 @@ def main():
     else:
         reader = threading.Thread(
             target=replay_stream,
-            args=(args.replay, args.replay_accel),
+            args=(args.replay, args.replay_accel, args.replay_max_seconds),
             daemon=True,
             name="replay-reader"
         )

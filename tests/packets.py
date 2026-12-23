@@ -1,4 +1,4 @@
-"""Synthetic 0x71 stream reports for tests. Offsets follow the byte map in docs/technical-notes.md."""
+"""Synthetic 0x71 stream reports for tests. Offsets follow the byte map in the upstream docs/technical-notes.md."""
 
 
 def stream_report(mode=0x26, input_mv=18890, output_mv=18800, battery_mv=16432, output_ma=2400,

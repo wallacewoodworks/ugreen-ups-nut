@@ -1,21 +1,29 @@
-# TrueNAS SCALE 25.04+ — Apps → Discover Apps → Install Custom App
-# Choose "YAML mode" (Advanced) and paste this file.
+# TrueNAS SCALE 24.10+ (validated on 25.04) — Apps → Discover Apps →
+# Install Custom App. Choose "YAML mode" (Advanced) and paste this file.
 # EDIT UPSMON_PASSWORD before deploying: it must match the Mon Password you
-# enter on System → Services → UPS.
+# enter on System → Services → UPS. No whitespace/#/quotes in the password.
 services:
   ugreen-ups-nut:
-    image: ghcr.io/wallacewoodworks/ugreen-ups-nut:v1.0.0
+    image: ghcr.io/wallacewoodworks/ugreen-ups-nut:v1.0.1
     container_name: ugreen-ups-nut
-    # Privileged so the container can see /dev/hidraw* and re-bind the usbhid
-    # kernel driver if the node is missing. The only job is the US3000 UPS.
+    # Privileged so the container can re-bind the usbhid kernel driver if the
+    # hidraw node is missing. The only job of this container is the US3000.
     privileged: true
+    # /dev must be bind-mounted: a privileged container's own /dev is frozen
+    # at creation time, so a replugged UPS would be invisible without this.
+    volumes:
+      - /dev:/dev
+    # PID 1 forwarding so `docker stop` is instant instead of a 10 s SIGKILL.
+    init: true
     ports:
       # NUT server, reachable from the TrueNAS host only.
       # Change to "3493:3493" to also serve other machines on your LAN.
       - "127.0.0.1:3493:3493"
     environment:
       - UPS_NAME=ugreen
+      # Upstream caution: no capture data below 40% - UPS behaviour there is
+      # unverified. 30 buys more runtime at the cost of that unknown.
       - LOW_BATTERY=30
       - UPSMON_USER=upsmon
-      - UPSMON_PASSWORD=replac…ord
+      - UPSMON_PASSWORD=CHANGE…word
     restart: unless-stopped

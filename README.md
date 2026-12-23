@@ -33,19 +33,20 @@ US3000 ─USB─ /dev/hidrawN ─► ugreen_ups_driver.py :3494 ─► dummy-ups
 - Kernel binds `usbhid` to the device (default on TrueNAS — check
   `ls /dev/hidraw*`; the entrypoint also tries to bind it itself if missing)
 
-## Building the image
+## Image
 
-There is no official hosted image; build it yourself and publish it wherever
-your NAS can pull it:
+A public image is published by the release workflow to
+`ghcr.io/wallacewoodworks/ugreen-ups-nut` (tags `latest` and `vX.Y.Z`; the
+custom-app YAML pins one). No registry credentials are needed to pull it.
+To build your own instead:
 
 ```bash
-docker build -t ugreen-ups-nut:v1.0.0 .
-# then either push to your registry and `docker pull` on the NAS, or:
-docker save ugreen-ups-nut:v1.0.0 | ssh truenas docker load
+docker build -t ugreen-ups-nut:local .
+# then either push to your registry, or:
+docker save ugreen-ups-nut:local | ssh truenas docker load
 ```
 
-If you build your own, either load it under that name or update the
-`image:` field in `truenas/custom-app.yaml`.
+and point `image:` in `truenas/custom-app.yaml` at it.
 
 ## Deploy on TrueNAS
 
@@ -79,23 +80,29 @@ If you build your own, either load it under that name or update the
 
 ### How shutdown protection works
 
-The container runs three NUT processes: the Python driver → `dummy-ups`
-relay → `upsd`, plus a **coordinator `upsmon` in MASTER role** whose
-`SHUTDOWNCMD` is a no-op. Its sole purpose is to raise **FSD** (Forced
-Shutdown) when the driver reports `OB LB` (on battery at or below
-`LOW_BATTERY` %, default 30). TrueNAS's own upsmon, in SLAVE mode, shuts the
-NAS down both via the FSD flag and via its own `AT LOWBATT → SHUTDOWN`
-upssched rule — two independent paths to the same outcome. `upsd.users`
-authorises the TrueNAS user as `upsmon slave`.
+The container runs three processes: the Python driver → `dummy-ups` relay →
+`upsd`. There is deliberately **no `upsmon` in the container**. TrueNAS's own
+upsmon executes its shutdown at low battery whatever its MONITOR mode, and
+TrueNAS additionally installs an `AT LOWBATT → SHUTDOWN` upssched rule when
+you pick that shutdown type; both react to the `OB LB` status the container
+serves at `LOW_BATTERY` %. `upsd.users` authorises the TrueNAS user as
+`upsmon slave`.
 
-`Power Down UPS` must stay off: the driver is deliberately **read-only** —
-it never writes to the UPS, so it cannot power-cycle the outlet.
+(Earlier designs added a MASTER-role upsmon here to raise FSD. That was
+unnecessary and actively harmful: FSD latches in `upsd` past mains recovery,
+and any client connecting afterwards shuts down on healthy mains. Do not
+re-add it.)
+
+`Power Down UPS` must stay off: the driver deliberately issues **no device
+commands** — it only reads HID reports (the hidraw node is opened read-write
+because the `HIDIOCGFEATURE` ioctls require it), so it cannot power-cycle the
+outlet.
 
 ## Environment variables
 
 | Var | Default | Meaning |
 |---|---|---|
-| `UPSMON_PASSWORD` | — (required) | Password SLAVE clients authenticate with |
+| `UPSMON_PASSWORD` | — (required) | Password SLAVE clients authenticate with. No whitespace, `#`, quotes or `;` (NUT config limits) |
 | `UPSMON_USER` | `upsmon` | Username SLAVE clients authenticate as |
 | `UPS_NAME` | `ugreen` | NUT upsname — must equal the TrueNAS *Identifier* |
 | `LOW_BATTERY` | `30` | % charge at/below which `OB LB` is reported |
@@ -103,16 +110,24 @@ it never writes to the UPS, so it cannot power-cycle the outlet.
 
 ## Testing without hardware
 
-`test/test_chain.sh` builds the image and runs it against **real UPS
+`tests/e2e/test_chain.sh` builds the image and runs it against **real UPS
 captures** recorded by the upstream author (power cut + low-battery rundown),
 served through the driver's `--replay` virtual-UPS mode. It asserts the full
-chain: values over `upsd`, `OL→OB` transition, and that a SLAVE-mode upsmon
-(the TrueNAS stand-in) reacts to the coordinator's FSD by running its
-shutdown command.
+chain: values over `upsd`, the `OL→OB→LB` transition, a SLAVE-mode upsmon
+(the TrueNAS stand-in) running its shutdown at low battery **with no FSD
+anywhere in the chain**, and that status returns to plain `OL` after mains
+recovery with nothing latched.
 
 ```bash
-test/test_chain.sh        # needs docker; ~2 minutes
+bash tests/e2e/test_chain.sh   # needs docker; ~5 minutes
 ```
+
+## Low-battery threshold caution
+
+Upstream has **no capture data below 40% charge** — the UPS's behaviour
+further down (reporting accuracy, own cutoff) is unverified. The default
+`LOW_BATTERY=30` trades that unknown for more outage runtime. If you want
+only behaviourally-verified territory, set `LOW_BATTERY=40` or above.
 
 ## Limitations (inherited from the upstream driver)
 
@@ -126,9 +141,11 @@ test/test_chain.sh        # needs docker; ~2 minutes
 
 ## Attribution & license
 
-`ugreen_ups_driver.py` and `tests/fixtures/*.csv` come from
+`ugreen_ups_driver.py`, `tests/fixtures/*.csv`, and the Python unit tests
+and helpers under `tests/` come from
 [meestaben/ugreen-ups-driver](https://github.com/meestaben/ugreen-ups-driver)
 (GPL-3.0), with thanks also to GohToh and sslees there. This repo adds:
-a `--replay` virtual-UPS option (clearly marked in the source), the container
-runtime (`rootfs/entrypoint.sh`, `Dockerfile`), the TrueNAS custom-app YAML,
-and the end-to-end test. The whole repo stays GPL-3.0.
+the `--replay`/`--low-battery` driver options (dated change notice in the
+source header, per GPL-3.0 §5(c)), the container runtime
+(`rootfs/entrypoint.sh`, `Dockerfile`), the TrueNAS custom-app YAML, the
+end-to-end replay test (`tests/e2e/`), and CI. The whole repo stays GPL-3.0.
