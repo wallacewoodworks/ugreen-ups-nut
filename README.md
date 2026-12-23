@@ -53,11 +53,23 @@ and point `image:` in `truenas/custom-app.yaml` at it.
 1. **Apps → Discover Apps → Install Custom App**, name it `ugreen-ups-nut`,
    switch to **YAML mode**, paste [`truenas/custom-app.yaml`](truenas/custom-app.yaml),
    set a real `UPSMON_PASSWORD`. Deploy.
-2. Check it is serving (TrueNAS shell):
+2. **Check the container logs first** (Apps → `ugreen-ups-nut` → Logs, or
+   `docker logs ugreen-ups-nut`). If the hidraw major differs from the
+   sample YAML's `239` you will see a line like:
+   ```
+   ERROR Access to /dev/hidraw0 is denied by the device cgroup.
+   Set device_cgroup_rules to "c 244:* rw" in the app YAML.
+   ```
+   If it appears, copy that rule into `device_cgroup_rules` (Edit the app's
+   YAML, redeploy), then continue. The sample ships `239` because that is
+   the common value; the DXP2800 on TrueNAS 25.04 was verified to use
+   `244`. When the major matches, the log instead shows
+   `Opened /dev/hidrawN` and the service connects.
+3. Check it is serving (TrueNAS shell):
    ```bash
    docker exec ugreen-ups-nut upsc ugreen@localhost:3493
    ```
-3. **System → Services → UPS**, set and enable:
+4. **System → Services → UPS**, set and enable:
 
    | Field | Value |
    |---|---|
@@ -70,12 +82,12 @@ and point `image:` in `truenas/custom-app.yaml` at it.
    | Shutdown Type | **UPS reaches low battery** (`LOWBATT`) |
    | Power Down UPS | **off** |
 
-4. Verify from the TrueNAS shell:
+5. Verify from the TrueNAS shell:
    ```bash
    upsc ugreen@127.0.0.1:3493            # direct NUT query
    midclt call service.query '[]' | grep -A3 '"ups"'   # service RUNNING
    ```
-5. Real test: unplug the UPS for 30 s. `ups.status` must flip to `OB` and
+6. Real test: unplug the UPS for 30 s. `ups.status` must flip to `OB` and
    back; TrueNAS logs an "On battery" alert.
 
 ### How shutdown protection works
@@ -111,11 +123,13 @@ that device class. Nothing else is reachable: no host disks, no
 the container never sees the host `/dev` directory. Hot-plug works because
 the node is re-created at every connect.
 
-The hidraw major number is assigned dynamically by the kernel (239 on many
-hosts, not guaranteed). Check `grep hidraw /proc/devices` on the TrueNAS
-console and keep `device_cgroup_rules` in the app YAML in sync; if they
-ever mismatch the driver logs the exact rule to set, e.g.
-`device_cgroup_rules to "c 246:* rw"`. The rule admits the whole hidraw
+The hidraw major number is assigned dynamically by the kernel and is **not
+guaranteed across hosts, OS updates or reboots** (the DXP2800 on TrueNAS
+25.04 uses `244`; many hosts use `239`). If the UPS never appears, the
+container log prints the exact rule to set, e.g.
+`device_cgroup_rules to "c 244:* rw"` — see deploy step 2 above. You can
+also read the value directly on the TrueNAS console with
+`grep hidraw /proc/devices`. The rule admits the whole hidraw
 class (any keyboard etc. on that class could be read); pinning a single
 minor is impractical because reconnection renumbers it.
 
