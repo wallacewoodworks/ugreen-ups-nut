@@ -24,9 +24,10 @@ CLI=ups-slave-$$
 SRV4=ups-stale-$$
 SRV5=ups-name-$$
 SRV6=ups-dstale-$$
+CLI4=ups-slave4-$$
 
 cleanup() {
-    docker rm -f "$SRV" "$CLI" "$SRV4" "$SRV5" "$SRV6" >/dev/null 2>&1 || true
+    docker rm -f "$SRV" "$CLI" "$CLI4" "$SRV4" "$SRV5" "$SRV6" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -147,14 +148,18 @@ done
 [ "$back" = 1 ] || fail "no recovery after driver resumed"
 pass "data recovered after driver resumed"
 
-# clean, fast stop with exit code 0
+# clean, fast stop with exit code 0 - WITH a client connected (V6: upsd
+# with live clients can hang ~10 s in its exit path on SIGTERM; the trap
+# must SIGKILL the straggler so docker stop stays fast)
+docker run -d --name "$CLI4" --network "$NET"     -e "$PWENV=$PW" -e TEST_SLAVE=1 -e TEST_TARGET="$SRV4:3493"     "$IMAGE" >/dev/null
+sleep 5
 t0=$(date +%s)
 docker stop -t 10 "$SRV4" >/dev/null
 t1=$(date +%s)
 ec=$(docker inspect -f '{{.State.ExitCode}}' "$SRV4")
 (( t1 - t0 <= 6 )) || fail "docker stop took $((t1 - t0)) s"
 [ "$ec" = 0 ] || fail "clean stop exit code $ec (N2 regression)"
-pass "clean stop in $((t1 - t0)) s with exit 0"
+pass "clean stop WITH connected client in $((t1 - t0)) s, exit 0"
 
 # --------------------------- phase 5: custom UPS_NAME is served end to end
 docker run -d --name "$SRV5" --network "$NET" \

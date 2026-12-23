@@ -745,6 +745,7 @@ def main():
     parser.add_argument("--capture", metavar="FILE",
                         help="Append every raw report to FILE as timestamped hex")
     parser.add_argument("--replay", metavar="FILE",
+                        default=os.environ.get("REPLAY_FILE"),
                         help="Virtual UPS (fork addition): replay stream reports "
                              "from FILE instead of reading a hidraw device")
     parser.add_argument("--replay-accel", type=float, default=1.0, metavar="X",

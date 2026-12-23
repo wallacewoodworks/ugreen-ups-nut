@@ -4,7 +4,7 @@
 # enter on System → Services → UPS. No whitespace/#/quotes in the password.
 services:
   ugreen-ups-nut:
-    image: ghcr.io/wallacewoodworks/ugreen-ups-nut:v1.0.3
+    image: ghcr.io/wallacewoodworks/ugreen-ups-nut:v1.0.4
     container_name: ugreen-ups-nut
     # Privileged so the container can re-bind the usbhid kernel driver if the
     # hidraw node is missing. The only job of this container is the US3000.

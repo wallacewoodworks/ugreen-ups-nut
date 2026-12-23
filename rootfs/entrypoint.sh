@@ -85,7 +85,7 @@ NOCOMMWARNTIME 300
 FINALDELAY 5
 MONITOR ${UPS_NAME}@${TEST_TARGET:?TEST_TARGET required} 1 ${UPSMON_USER} ${UPSMON_PASSWORD} SLAVE
 EOF
-    exec /usr/sbin/upsmon -F -u root
+    exec /usr/sbin/upsmon -F -u nut
 fi
 
 [ -n "$DUMMY_UPS" ] || fail "dummy-ups driver binary not found"
@@ -198,7 +198,17 @@ fi
 
 # The trap must be cleared before kill 0 (which also signals this shell),
 # or the handler recurses until the stack overflows (exit 139).
-trap 'trap "" TERM INT; log "stopping"; kill 0 2>/dev/null; wait 2>/dev/null
+# Clear the trap before kill 0 (which also signals this shell) or the
+# handler recurses. Children get at most ~2 s to die politely: upsd with
+# connected clients can hang ~10 s in its exit path, so stragglers are
+# SIGKILLed individually (never the group - that would kill this shell
+# before it can set the exit code).
+trap 'trap "" TERM INT; log "stopping"; kill 0 2>/dev/null
+      for _i in 1 2 3 4; do
+          sleep 0.5
+          kill -0 $(jobs -p) 2>/dev/null || break
+      done
+      kill -9 $(jobs -p) 2>/dev/null
       [ -f /tmp/ugreen-fatal ] && exit 1 || exit 0' TERM INT
 
 sup driver     python3 /app/ugreen_ups_driver.py "${DRIVER_ARGS[@]}"
@@ -208,12 +218,16 @@ sup upsd       /usr/sbin/upsd -F -u nut
 # TrueNAS a frozen OL forever. Poll the driver port directly; two stale
 # polls in a row kill the relay so upsd/clients see real staleness
 # (upsmon raises COMMBAD; on battery that shuts the client down).
+# The python driver always exports the internal upsname "ugreen" on its
+# own port; $UPS_NAME renames only the dummy-ups/upsd side. Hardcoded on
+# purpose (e2e phase 5 proves relay + custom UPS_NAME together).
+DRIVER_UPS="ugreen"
 relay() {
     local pid bad=0
     "$DUMMY_UPS" -F -a "$UPS_NAME" & pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         sleep 5
-        if upsc "ugreen@127.0.0.1:$DRIVER_PORT" ups.status >/dev/null 2>&1; then
+        if upsc "$DRIVER_UPS@127.0.0.1:$DRIVER_PORT" ups.status >/dev/null 2>&1; then
             bad=0
         else
             bad=$((bad + 1))
