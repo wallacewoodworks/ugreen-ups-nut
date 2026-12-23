@@ -26,13 +26,21 @@ US3000 ─USB─ /dev/hidrawN ─► ugreen_ups_driver.py :3494 ─► dummy-ups
 - Kernel binds `usbhid` to the device (default on TrueNAS — check
   `ls /dev/hidraw*`; the entrypoint also tries to bind it itself if missing)
 
-## Deploy on TrueNAS
+## Building the image
 
-> **Private image:** while this repo (and its linked `ghcr.io` package) is
-> private, TrueNAS needs registry credentials to pull: **Apps → Certificates →
-> Registry Sync → Add** — URL `ghcr.io`, User `wallacewoodworks`, Token = a
-> fine-grained PAT with `read:packages` (set an expiry). Once the package is
-> made public this step can be removed.
+There is no official hosted image; build it yourself and publish it wherever
+your NAS can pull it:
+
+```bash
+docker build -t ugreen-ups-nut:v1.0.0 .
+# then either push to your registry and `docker pull` on the NAS, or:
+docker save ugreen-ups-nut:v1.0.0 | ssh truenas docker load
+```
+
+If you build your own, either load it under that name or update the
+`image:` field in `truenas/custom-app.yaml`.
+
+## Deploy on TrueNAS
 
 1. **Apps → Discover Apps → Install Custom App**, name it `ugreen-ups-nut`,
    switch to **YAML mode**, paste [`truenas/custom-app.yaml`](truenas/custom-app.yaml),
