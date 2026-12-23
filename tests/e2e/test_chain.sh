@@ -5,6 +5,11 @@
 #   phase 2  mains returns (low-battery capture followed by charge-complete):
 #            status must come back to plain OL - nothing may latch
 #   phase 3  served data is plausible and tagged SIMULATED
+#   phase 4  OL->OB on a mains-outage capture; SIGSTOP-frozen driver must
+#            surface as a client error (N1); clean fast stop with exit 0 (N2)
+#   phase 5  a custom UPS_NAME is served through the whole chain
+#   phase 6  the OTHER stale path: driver alive but replying "Data stale"
+#            (REPLAY_MAX_SECONDS inter-pass pause) must also surface
 # Run: bash tests/e2e/test_chain.sh   (needs docker)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -18,9 +23,10 @@ SRV=ups-server-$$
 CLI=ups-slave-$$
 SRV4=ups-stale-$$
 SRV5=ups-name-$$
+SRV6=ups-dstale-$$
 
 cleanup() {
-    docker rm -f "$SRV" "$CLI" "$SRV4" "$SRV5" >/dev/null 2>&1 || true
+    docker rm -f "$SRV" "$CLI" "$SRV4" "$SRV5" "$SRV6" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -163,5 +169,45 @@ for _ in $(seq 1 30); do
 done
 [ "$nm" = "SIMULATED" ] || fail "custom UPS_NAME not served (got '$nm')"
 pass "custom UPS_NAME=livingroom served through the whole chain"
+
+# ---------------- phase 6: driver ALIVE but replying "Data stale" (R2)
+# SIGSTOP (phase 4) tests the unresponsive path; a pulled cable instead
+# leaves the driver answering ERR DATA-STALE. Different path, same promise:
+# clients must never see frozen data. The inter-pass replay pause triggers
+# it: 10 s of data, then a 60 s pause during which the driver goes stale.
+PWENV="UPSMON_"'PASSWORD'
+docker run -d --name "$SRV6" --network "$NET" \
+    -e "$PWENV=$PW" -e LOW_BATTERY=45 \
+    -e REPLAY_FILE=/fixtures/low-battery-shutdown-2026-12-03.csv \
+    -e REPLAY_MAX_SECONDS=10 \
+    -v "$FIX:/fixtures:ro" "$IMAGE" >/dev/null
+ok6=0
+for _ in $(seq 1 30); do
+    docker exec "$SRV6" upsc ugreen@localhost:3493 ups.status >/dev/null 2>&1 && { ok6=1; break; }
+    sleep 2
+done
+[ "$ok6" = 1 ] || fail "phase 6: no initial data"
+err6=0
+for _ in $(seq 1 40); do
+    docker exec "$SRV6" upsc ugreen@localhost:3493 ups.status >/dev/null 2>&1 || { err6=1; break; }
+    sleep 2
+done
+[ "$err6" = 1 ] || fail "R2: driver 'Data stale' reply did not surface to clients"
+pass "driver 'Data stale' reply surfaces as client error (no frozen status)"
+grep -q 'stale' <<<"$(docker logs "$SRV6" 2>&1)" \
+    || fail "phase 6: staleness not logged"
+pass "phase 6 staleness logged"
+# sustained staleness must end in EITHER recovery (relay re-armed after the
+# pause) OR the supervisor's fail-fast container exit - never silent data
+outcome=""
+for _ in $(seq 1 90); do
+    docker exec "$SRV6" upsc ugreen@localhost:3493 ups.status >/dev/null 2>&1 \
+        && { outcome="recovered"; break; }
+    [ "$(docker inspect -f '{{.State.Running}}' "$SRV6")" = "false" ] \
+        && { outcome="fail-fast exit"; break; }
+    sleep 2
+done
+[ -n "$outcome" ] || fail "phase 6: neither recovery nor fail-fast exit seen"
+pass "sustained staleness ends in $outcome"
 
 echo "ALL TESTS PASSED"

@@ -104,15 +104,18 @@ work but is unverified on hardware), so it cannot power-cycle the outlet.
 `dummy-ups` repeaters keep serving their last values, so a pulled USB cable
 could otherwise freeze the status at `OL` forever. The container therefore
 polls the driver port directly; when its data goes stale the relay is killed
-within ~10 s, `upsd` marks the UPS stale, and clients get
-`Communications with UPS ... lost` (which on battery makes upsmon shut down).
+within ~10 s of staleness being detected, `upsd` marks the UPS stale, and
+clients get `Communications with UPS ... lost` (`COMMBAD`; which on battery
+makes upsmon shut down). End to end, a disconnected USB cable surfaces as a
+client-visible error in roughly 20-25 s (the driver declares staleness ~10 s
+after the last report).
 If the driver stays dead the container exits after repeated failures and the
 restart policy retries — expect a ~25 s restart cycle while no UPS is
 attached, and a replugged UPS to come back without manual action.
 
-> **From v1.0.0:** upgrade. v1.0.0 has both the sticky-FSD latch (a client
-> connecting after a latch shuts down **on healthy mains**) and the frozen
-> status above.
+> **From v1.0.0 or v1.0.1:** upgrade. v1.0.0 has the sticky-FSD latch (a
+> client connecting after a latch shuts down **on healthy mains**); v1.0.0
+> and v1.0.1 both have the frozen-status defect above.
 
 ## Environment variables
 

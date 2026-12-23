@@ -39,6 +39,7 @@ DRIVER_PORT="${DRIVER_PORT:-3494}"
 LOW_BATTERY="${LOW_BATTERY:-30}"
 UPSMON_USER="${UPSMON_USER:-upsmon}"
 UPSMON_PASSWORD="${UPSMON_PASSWORD:-}"
+rm -f /tmp/ugreen-fatal   # do not inherit an earlier FATAL verdict
 NUT_CONF_DIR=/etc/nut
 DUMMY_UPS="$(ls /lib/nut/dummy-ups /usr/lib/nut/dummy-ups 2>/dev/null | head -1)"
 
@@ -56,6 +57,7 @@ DUMMY_UPS="$(ls /lib/nut/dummy-ups /usr/lib/nut/dummy-ups 2>/dev/null | head -1)
 # upsmon.conf MONITOR lines are whitespace-split and cannot be quoted; NUT
 # also treats # as a comment. Reject such passwords loudly at startup rather
 # than letting clients fail with ACCESS-DENIED later.
+[ -n "$UPSMON_PASSWORD" ] || fail "UPSMON_PASSWORD must be set"
 case "$UPSMON_PASSWORD" in
     *[[:space:]]* | *'#'* | *'"'* | *"'"* | *';'* | *'\'*)
         fail "UPSMON_PASSWORD may not contain whitespace, #, quotes, ; or backslash" ;;
@@ -86,7 +88,6 @@ EOF
     exec /usr/sbin/upsmon -F -u root
 fi
 
-[ -n "$UPSMON_PASSWORD" ] || fail "UPSMON_PASSWORD must be set"
 [ -n "$DUMMY_UPS" ] || fail "dummy-ups driver binary not found"
 
 # --------------------------------------------------------- ensure /dev/hidrawN
@@ -206,7 +207,7 @@ sup upsd       /usr/sbin/upsd -F -u nut
 # the python driver goes stale (e.g. USB cable pulled), which would show
 # TrueNAS a frozen OL forever. Poll the driver port directly; two stale
 # polls in a row kill the relay so upsd/clients see real staleness
-# (upsmon raises COMMUNICATIONS; on battery that shuts the client down).
+# (upsmon raises COMMBAD; on battery that shuts the client down).
 relay() {
     local pid bad=0
     "$DUMMY_UPS" -F -a "$UPS_NAME" & pid=$!
