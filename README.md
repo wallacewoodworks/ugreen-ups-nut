@@ -94,9 +94,25 @@ and any client connecting afterwards shuts down on healthy mains. Do not
 re-add it.)
 
 `Power Down UPS` must stay off: the driver deliberately issues **no device
-commands** — it only reads HID reports (the hidraw node is opened read-write
-because the `HIDIOCGFEATURE` ioctls require it), so it cannot power-cycle the
-outlet.
+commands** — it only reads HID reports (it opens the hidraw node `O_RDWR`
+following upstream's field-tested choice; it never sends SET_REPORTs and
+`GET_FEATURE` is used only under `--capture`, so `O_RDONLY` would probably
+work but is unverified on hardware), so it cannot power-cycle the outlet.
+
+### If the UPS stops reporting
+
+`dummy-ups` repeaters keep serving their last values, so a pulled USB cable
+could otherwise freeze the status at `OL` forever. The container therefore
+polls the driver port directly; when its data goes stale the relay is killed
+within ~10 s, `upsd` marks the UPS stale, and clients get
+`Communications with UPS ... lost` (which on battery makes upsmon shut down).
+If the driver stays dead the container exits after repeated failures and the
+restart policy retries — expect a ~25 s restart cycle while no UPS is
+attached, and a replugged UPS to come back without manual action.
+
+> **From v1.0.0:** upgrade. v1.0.0 has both the sticky-FSD latch (a client
+> connecting after a latch shuts down **on healthy mains**) and the frozen
+> status above.
 
 ## Environment variables
 
@@ -115,8 +131,10 @@ captures** recorded by the upstream author (power cut + low-battery rundown),
 served through the driver's `--replay` virtual-UPS mode. It asserts the full
 chain: values over `upsd`, the `OL→OB→LB` transition, a SLAVE-mode upsmon
 (the TrueNAS stand-in) running its shutdown at low battery **with no FSD
-anywhere in the chain**, and that status returns to plain `OL` after mains
-recovery with nothing latched.
+anywhere in the chain**, return to plain `OL` after mains recovery with
+nothing latched, a frozen-driver injection proving staleness reaches
+clients instead of masquerading as live data, a clean-fast shutdown with
+exit code 0, and a custom `UPS_NAME` served end to end.
 
 ```bash
 bash tests/e2e/test_chain.sh   # needs docker; ~5 minutes
@@ -145,7 +163,7 @@ only behaviourally-verified territory, set `LOW_BATTERY=40` or above.
 and helpers under `tests/` come from
 [meestaben/ugreen-ups-driver](https://github.com/meestaben/ugreen-ups-driver)
 (GPL-3.0), with thanks also to GohToh and sslees there. This repo adds:
-the `--replay`/`--low-battery` driver options (dated change notice in the
-source header, per GPL-3.0 §5(c)), the container runtime
+the `--replay` virtual-UPS options (dated change notice in the source
+header, per GPL-3.0 §5(a)), the container runtime
 (`rootfs/entrypoint.sh`, `Dockerfile`), the TrueNAS custom-app YAML, the
 end-to-end replay test (`tests/e2e/`), and CI. The whole repo stays GPL-3.0.

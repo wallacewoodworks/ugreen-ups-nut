@@ -18,13 +18,16 @@ Deployment:
     This project packages that arrangement as a Docker container; see the
     project README and truenas/custom-app.yaml for the supported setup.
 
-Modifications (dated 2026-12-23, per GPL-3.0 section 5(c)): added
---replay/--replay-accel/--replay-max-seconds (virtual UPS from capture CSVs),
---low-battery override, and SIMULATED model tagging under --replay.
-Everything else is unchanged from upstream
+Modifications (dated 2026-12-23, per GPL-3.0 section 5(a)): added
+--replay/--replay-accel/--replay-max-seconds (virtual UPS from capture
+CSVs) and SIMULATED model tagging under --replay. Everything else is
+unchanged from upstream
 (https://github.com/meestaben/ugreen-ups-driver, commit 06d7e39).
-Note: the hidraw node is opened read-write because the HIDIOC*REPORT
-ioctls require it; the driver never sends SET_REPORTs or device commands.
+Note: the hidraw node is opened O_RDWR following upstream's field-tested
+choice. The driver never sends SET_REPORTs or device commands, and
+GET_FEATURE is only used under --capture, so O_RDONLY would probably
+work - but that has not been verified on real hardware, so upstream's
+open mode is kept.
 
 Stream report 0x71 byte map — V3.3 firmware
 ============================================
@@ -717,7 +720,7 @@ def replay_stream(path, accel=1.0, max_seconds=0.0):
                 delay = (ts - prev).total_seconds() / max(accel, 1e-6)
                 if delay > 0:
                     if max_seconds and elapsed + delay > max_seconds:
-                        logging.info("Replay segment limit reached; holding state")
+                        logging.info("Replay segment limit reached; paused between passes (data goes stale after 10s, by design)")
                         time.sleep(60)
                         break
                     time.sleep(delay)
@@ -747,7 +750,7 @@ def main():
     parser.add_argument("--replay-accel", type=float, default=1.0, metavar="X",
                         help="Replay speed multiplier for --replay (default: 1)")
     parser.add_argument("--replay-max-seconds", type=float, default=0.0, metavar="SEC",
-                        help="Cap each --replay loop pass at SEC (then hold)")
+                        help="Cap each --replay loop pass at SEC (data goes stale during the pause between passes)")
     parser.add_argument("--debug", action="store_true",
                         help="Enable debug logging")
     args = parser.parse_args()

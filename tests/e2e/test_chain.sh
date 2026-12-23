@@ -16,9 +16,11 @@ FIX="$PWD/tests/fixtures"
 WORK="$(mktemp -d)"
 SRV=ups-server-$$
 CLI=ups-slave-$$
+SRV4=ups-stale-$$
+SRV5=ups-name-$$
 
 cleanup() {
-    docker rm -f "$SRV" "$CLI" >/dev/null 2>&1 || true
+    docker rm -f "$SRV" "$CLI" "$SRV4" "$SRV5" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -58,7 +60,7 @@ for _ in $(seq 1 90); do
     sleep 2
 done
 [ "$seen_ob" = 1 ] || fail "never saw OB"
-pass "status went OL -> OB"
+pass "status reports OB (mains lost)"
 [ "$saw_fsd" = 0 ] || fail "FSD was raised - coordinator behaviour is back"
 pass "no FSD anywhere in the chain"
 [ -f "$WORK/slave-shutdown" ] || fail "SLAVE client did not shut down on OB LB"
@@ -92,5 +94,74 @@ awk -v c="$charge" 'BEGIN{exit !(c+0>0 && c+0<=100)}' || fail "battery.charge=$c
 awk -v v="$iv" 'BEGIN{exit !(v+0>10 && v+0<300)}'  || fail "input.voltage=$iv implausible"
 [ "$model" = "SIMULATED" ] || fail "replay did not tag ups.model SIMULATED (got $model)"
 pass "battery.charge=$charge, input.voltage=$iv, ups.model=$model"
+
+# --------------------------- phase 4: stalled driver must NOT masquerade as live data
+PWENV="UPSMON_"'PASSWORD'
+docker run -d --name "$SRV4" --network "$NET" \
+    -e "$PWENV=$PW" -e LOW_BATTERY=45 \
+    -e REPLAY_FILE=/fixtures/mains-outage-2026-03-12.csv -e REPLAY_ACCEL=4 \
+    -v "$FIX:/fixtures:ro" "$IMAGE" >/dev/null
+
+first=""
+for _ in $(seq 1 30); do
+    first=$(docker exec "$SRV4" upsc ugreen@localhost:3493 ups.status 2>/dev/null || true)
+    # WAIT = driver up but the first report not decoded yet; not a state.
+    case "$first" in WAIT|"") sleep 2; continue ;; esac
+    break
+done
+case "$first" in *OL*) ;; *) fail "phase 4: capture should start on mains (got '$first')" ;; esac
+seen_ob4=0
+for _ in $(seq 1 90); do
+    st4=$(docker exec "$SRV4" upsc ugreen@localhost:3493 ups.status 2>/dev/null || true)
+    case "$st4" in *OB*) seen_ob4=1; break ;; esac
+    sleep 2
+done
+[ "$seen_ob4" = 1 ] || fail "phase 4: never saw OB in mains-cut capture"
+pass "status went OL -> OB (mains-cut capture)"
+
+# freeze the driver process; upsd must stop serving fresh-looking data
+docker exec "$SRV4" sh -c 'for d in /proc/[0-9]*; do [ "$(cat "$d/comm" 2>/dev/null)" = python3 ] || continue; grep -qa ugreen_ups_driver "$d/cmdline" 2>/dev/null && kill -STOP "${d#/proc/}"; done'
+saw_err=0
+for _ in $(seq 1 40); do
+    docker exec "$SRV4" upsc ugreen@localhost:3493 ups.status >/dev/null 2>&1 || { saw_err=1; break; }
+    sleep 2
+done
+[ "$saw_err" = 1 ] || fail "N1: upsd still serving stale data after driver stall"
+pass "driver stall becomes a client-visible error (no frozen status)"
+grep -q 'stale' <<<"$(docker logs "$SRV4" 2>&1)" \
+    || fail "staleness not mentioned in container log"
+pass "staleness surfaced in container log"
+
+docker exec "$SRV4" sh -c 'for d in /proc/[0-9]*; do [ "$(cat "$d/comm" 2>/dev/null)" = python3 ] || continue; grep -qa ugreen_ups_driver "$d/cmdline" 2>/dev/null && kill -CONT "${d#/proc/}"; done'
+back=0
+for _ in $(seq 1 45); do
+    docker exec "$SRV4" upsc ugreen@localhost:3493 ups.status >/dev/null 2>&1 && { back=1; break; }
+    sleep 2
+done
+[ "$back" = 1 ] || fail "no recovery after driver resumed"
+pass "data recovered after driver resumed"
+
+# clean, fast stop with exit code 0
+t0=$(date +%s)
+docker stop -t 10 "$SRV4" >/dev/null
+t1=$(date +%s)
+ec=$(docker inspect -f '{{.State.ExitCode}}' "$SRV4")
+(( t1 - t0 <= 6 )) || fail "docker stop took $((t1 - t0)) s"
+[ "$ec" = 0 ] || fail "clean stop exit code $ec (N2 regression)"
+pass "clean stop in $((t1 - t0)) s with exit 0"
+
+# --------------------------- phase 5: custom UPS_NAME is served end to end
+docker run -d --name "$SRV5" --network "$NET" \
+    -e "$PWENV=$PW" -e UPS_NAME=livingroom -e LOW_BATTERY=45 \
+    -e REPLAY_FILE=/fixtures/mains-outage-2026-03-12.csv -e REPLAY_ACCEL=4 \
+    -v "$FIX:/fixtures:ro" "$IMAGE" >/dev/null
+nm=""
+for _ in $(seq 1 30); do
+    nm=$(docker exec "$SRV5" upsc livingroom@localhost:3493 ups.model 2>/dev/null || true)
+    [ -n "$nm" ] && break
+    sleep 2
+done
+[ "$nm" = "SIMULATED" ] || fail "custom UPS_NAME not served (got '$nm')"
+pass "custom UPS_NAME=livingroom served through the whole chain"
 
 echo "ALL TESTS PASSED"

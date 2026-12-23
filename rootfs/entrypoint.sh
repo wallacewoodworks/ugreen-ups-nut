@@ -25,6 +25,7 @@
 #   REPLAY_FILE       replay capture CSV(s), comma-separated (virtual UPS;
 #                     ups.model is served as SIMULATED so it cannot masquerade)
 #   REPLAY_ACCEL      replay speed multiplier              (default: 1)
+#   REPLAY_MAX_SECONDS cap each replay loop pass           (default: 0 = off)
 #   TEST_SLAVE=1      run as a SLAVE-mode upsmon test client instead of the server
 #   TEST_TARGET       host:port of the NUT server for TEST_SLAVE
 set -u
@@ -42,6 +43,7 @@ NUT_CONF_DIR=/etc/nut
 DUMMY_UPS="$(ls /lib/nut/dummy-ups /usr/lib/nut/dummy-ups 2>/dev/null | head -1)"
 
 # ---------------------------------------------------------------- validation
+[[ "$UPS_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || fail "UPS_NAME must match [A-Za-z0-9._-]+ (got: $UPS_NAME)"
 [[ "$UPSD_PORT"   =~ ^[0-9]+$ ]] && (( UPSD_PORT >= 1024 && UPSD_PORT <= 65535 )) \
     || fail "UPSD_PORT must be an integer in 1024-65535 (got: $UPSD_PORT)"
 [[ "$DRIVER_PORT" =~ ^[0-9]+$ ]] && (( DRIVER_PORT >= 1024 && DRIVER_PORT <= 65535 )) \
@@ -55,8 +57,10 @@ DUMMY_UPS="$(ls /lib/nut/dummy-ups /usr/lib/nut/dummy-ups 2>/dev/null | head -1)
 # also treats # as a comment. Reject such passwords loudly at startup rather
 # than letting clients fail with ACCESS-DENIED later.
 case "$UPSMON_PASSWORD" in
-    *[[:space:]]* | *'#'* | *'"'* | *"'"* | *';'*)
-        fail "UPSMON_PASSWORD may not contain whitespace, #, quotes or ;" ;;
+    *[[:space:]]* | *'#'* | *'"'* | *"'"* | *';'* | *'\'*)
+        fail "UPSMON_PASSWORD may not contain whitespace, #, quotes, ; or backslash" ;;
+    CHANGE_ME)
+        fail "UPSMON_PASSWORD is still the CHANGE_ME placeholder from the sample YAML" ;;
 esac
 
 # --------------------------------------------------------------- TEST_SLAVE
@@ -177,6 +181,7 @@ sup() {
           fails=$((fails + 1))
           if (( fails > 10 )); then
               log "FATAL: $name failed $fails consecutive times - exiting"
+              : > /tmp/ugreen-fatal
               kill 1 2>/dev/null || kill $$
           fi
           sleep 2
@@ -190,11 +195,37 @@ if [ -n "${REPLAY_FILE:-}" ]; then
     [ "${REPLAY_MAX_SECONDS:-0}" = "0" ] || DRIVER_ARGS+=(--replay-max-seconds "$REPLAY_MAX_SECONDS")
 fi
 
-trap 'log "stopping"; kill 0 2>/dev/null; wait 2>/dev/null; exit 0' TERM INT
+# The trap must be cleared before kill 0 (which also signals this shell),
+# or the handler recurses until the stack overflows (exit 139).
+trap 'trap "" TERM INT; log "stopping"; kill 0 2>/dev/null; wait 2>/dev/null
+      [ -f /tmp/ugreen-fatal ] && exit 1 || exit 0' TERM INT
 
 sup driver     python3 /app/ugreen_ups_driver.py "${DRIVER_ARGS[@]}"
 sup upsd       /usr/sbin/upsd -F -u nut
-sup dummy-ups  "$DUMMY_UPS" -F -a "$UPS_NAME"   # reads /etc/nut/ups.conf (default path)
+# N1 guard: dummy-ups in repeater mode keeps serving its last values when
+# the python driver goes stale (e.g. USB cable pulled), which would show
+# TrueNAS a frozen OL forever. Poll the driver port directly; two stale
+# polls in a row kill the relay so upsd/clients see real staleness
+# (upsmon raises COMMUNICATIONS; on battery that shuts the client down).
+relay() {
+    local pid bad=0
+    "$DUMMY_UPS" -F -a "$UPS_NAME" & pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 5
+        if upsc "ugreen@127.0.0.1:$DRIVER_PORT" ups.status >/dev/null 2>&1; then
+            bad=0
+        else
+            bad=$((bad + 1))
+        fi
+        if (( bad >= 2 )); then
+            log "WARN: driver data stale - killing relay so clients see it"
+            kill "$pid" 2>/dev/null
+            break
+        fi
+    done
+    wait "$pid" 2>/dev/null
+}
+sup dummy-ups  relay
 
 log "serving $UPS_NAME on 0.0.0.0:$UPSD_PORT (low battery at ${LOW_BATTERY}%)"
 wait
